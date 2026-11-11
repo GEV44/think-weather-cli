@@ -200,3 +200,8 @@ The workflow in `.github/workflows/ci.yml` runs the same checks on Ubuntu, Windo
 - `--plain` uses ASCII for every decoration. Place names are printed exactly as the geocoder returns them, so they may contain non-ASCII letters (e.g. "Île-de-France").
 - Emoji width varies between terminals. If icons look misaligned, use `--plain`. Without a UTF-8 terminal, the app falls back to ASCII symbols automatically.
 - The launchers were tested locally on Windows (`run.bat`, `run.ps1`). GitHub Actions runs `run.sh` on Ubuntu and macOS and `run.bat`/`run.ps1` on Windows.
+
+## Need something like this?
+
+Built by **Gevorg Hovhannisyan**, AI engineer in Yerevan (RAG assistants, LLM agents, bots, automations, AI video).
+[Portfolio](https://gev44.github.io) · [Telegram @hovhannisyan77](https://t.me/hovhannisyan77)
