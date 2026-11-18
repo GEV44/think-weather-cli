@@ -76,7 +76,31 @@ You can also run it with uv: `uv run weather Yerevan` (a `uv.lock` is committed)
 | **Bonus:** caching | A SQLite TTL cache shared between runs. Weather is kept 10 minutes and places 24 hours. If the service is down, a report up to 60 minutes stale is shown, clearly labelled **STALE**. |
 | **Bonus:** graphics | Original ASCII weather art, condition icons always paired with text, an hourly temperature chart, a rain-chance sparkline, and min→max range bars per day. |
 | **Bonus:** forecast | Both: a 5-day forecast (local calendar days) and the next 1–48 hours starting *now*. |
+| **Bonus:** compare and alerts | `--compare CITY1 CITY2` puts two places side by side; `--alerts` flags rain, strong wind, heat and cold in the next 24 hours. |
 | **Bonus:** polished UI | A Rich dashboard that adapts from 40 to 140+ columns, a `--plain` ASCII mode, `NO_COLOR` support, `--output json`, and an interactive menu. |
+
+### Compare two places and weather alerts
+
+```text
+weather --compare Yerevan Tbilisi         side-by-side table + "Tbilisi is warmer by 0.3 °C"
+weather --compare Paris Rome -u f --alerts   Fahrenheit, with an alerts row per city
+weather Yakutsk --alerts                  flag rain / wind / heat / cold in the next 24 h
+```
+
+![Yerevan vs Tbilisi side by side, with alerts](docs/screenshots/live-compare.svg)
+
+`--alerts` (`-a`) checks the next 24 hours against fixed thresholds and lists the worst case per kind, warnings first:
+
+| Alert | Watch | Warning |
+|---|---|---|
+| Rain | rain chance ≥ 60 % | chance ≥ 80 %, or ≥ 10 mm expected today |
+| Wind | wind or gusts ≥ 40 km/h | ≥ 60 km/h |
+| Heat | ≥ 35 °C | ≥ 40 °C |
+| Cold | ≤ −10 °C | ≤ −20 °C |
+
+![Cold warning for Yakutsk](docs/screenshots/live-alerts-yakutsk.svg)
+
+<sub>Both screenshots are real output captured on 2026-11-19 with `scripts/capture_screenshots.py --live`. Thresholds are kept in canonical units and shown in your units. `--compare` works with `--plain` and `--output json` (schema `think-weather-cli/compare/v1`, with a `difference` block); with `--alerts`, JSON gains an `alerts` array. It cannot be combined with a separate location or `--demo`.</sub>
 
 ### Examples
 
@@ -86,6 +110,8 @@ weather Yerevan --country AM              current weather
 weather "New York" --units imperial       °F and mph
 weather 90210 --country US --forecast     US ZIP + 5-day + next 24 h
 weather Yerevan --hours 12                next 12 hours: chart + table
+weather Yerevan --alerts                  rain / wind / heat / cold alerts
+weather --compare Yerevan Tbilisi         two places side by side
 weather Yerevan --plain --forecast        ASCII only: no colour, emoji or box drawing
 weather Yerevan --output json             machine-readable, units spelled out
 weather Yerevan --refresh                 ignore cached weather, fetch fresh data

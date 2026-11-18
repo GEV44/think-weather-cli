@@ -21,6 +21,7 @@ from rich.text import Text
 from rich.theme import Theme
 
 from weather_cli import charts, units
+from weather_cli.alerts import Alert, Level, evaluate
 from weather_cli.art import illustration
 from weather_cli.config import ATTRIBUTION, DEFAULT_HOURS, FORECAST_DAYS_SHOWN
 from weather_cli.models import (
@@ -69,6 +70,7 @@ class ViewOptions:
     hours: int | None = None
     notes: tuple[str, ...] = ()
     ascii_only: bool = False
+    alerts: bool = False
 
     @property
     def hour_count(self) -> int:
@@ -112,6 +114,15 @@ def upcoming_days(
 def today_forecast(report: WeatherReport, now: datetime) -> DayForecast | None:
     today = local_today(report, now)
     return next((day for day in report.daily if day.date == today), None)
+
+
+def alerts_for(result: FetchResult, view: ViewOptions) -> tuple[Alert, ...]:
+    """Rain/wind/heat/cold alerts for the next 24 hours; empty unless ``--alerts``."""
+    if not view.alerts:
+        return ()
+    report = result.report
+    hours = upcoming_hours(report.hourly, result.as_of, 24)
+    return evaluate(report.current, hours, today_forecast(report, result.as_of))
 
 
 # --------------------------------------------------------------------------- formatting
@@ -179,6 +190,39 @@ class Formatter:
     def icon(self, code: int | None, is_day: bool | None = True) -> str:
         kind = describe(code).kind
         return ascii_symbol(kind) if self.ascii_only else emoji(kind, is_day)
+
+
+def alert_message(alert: Alert, fmt: Formatter) -> str:
+    """One human sentence such as ``Heat warning: up to 38.0 °C around 14:00``."""
+    when = f" around {clock(alert.at)}" if alert.at is not None else ""
+    head = f"{alert.kind.capitalize()} {alert.level.value}"
+    if alert.kind == "rain":
+        if alert.unit == "mm":
+            return f"{head}: {fmt.precip(alert.value)} expected today"
+        return f"{head}: {alert.value:.0f}% chance of rain{when}"
+    if alert.kind == "wind":
+        return f"{head}: winds up to {fmt.speed(alert.value)}{when}"
+    word = "up to" if alert.kind == "heat" else "down to"
+    return f"{head}: {word} {fmt.temp(alert.value)}{when}"
+
+
+def alert_json(alert: Alert, fmt: Formatter) -> dict[str, Any]:
+    value: float | None
+    if alert.unit == "km/h":
+        value = fmt.speed_value(alert.value)
+    elif alert.unit == "C":
+        value = fmt.temp_value(alert.value)
+    elif alert.unit == "mm":
+        value = fmt.precip_value(alert.value)
+    else:
+        value = round(alert.value)
+    return {
+        "kind": alert.kind,
+        "level": alert.level.value,
+        "message": alert_message(alert, fmt),
+        "value": value,
+        "at": alert.at.isoformat() if alert.at else None,
+    }
 
 
 def clock(moment: datetime | None) -> str:
@@ -265,8 +309,23 @@ def render_rich(result: FetchResult, view: ViewOptions, width: int) -> Renderabl
         days = upcoming_days(result.report, result.as_of)
         if days:
             parts.append(_daily_panel(days, local_today(result.report, result.as_of), fmt, width))
+    if view.alerts:
+        parts.append(_alerts_panel(alerts_for(result, view), fmt))
     parts.append(_footer(result, view))
     return Group(*parts)
+
+
+def _alerts_panel(found: Sequence[Alert], fmt: Formatter) -> Panel:
+    body = Text()
+    if not found:
+        body.append("No weather alerts for the next 24 hours.", style="live")
+    for index, alert in enumerate(found):
+        if index:
+            body.append("\n")
+        mark = "!!" if alert.level is Level.WARNING else "!"
+        glyph = mark if fmt.ascii_only else ("🔴" if alert.level is Level.WARNING else "🟠")
+        body.append(f"{glyph} {alert_message(alert, fmt)}", style="warn")
+    return Panel(body, title="Alerts", title_align="left", border_style="warn" if found else "live")
 
 
 def _badge(origin: Origin) -> Text:
@@ -582,6 +641,14 @@ def render_plain(result: FetchResult, view: ViewOptions) -> str:
                     f" {fmt.pct(day.precipitation_probability_max_pct):>5}"
                     f"  {describe(day.weather_code).description}"
                 )
+    if view.alerts:
+        found = alerts_for(result, view)
+        lines += ["", "ALERTS (next 24 hours)"]
+        if not found:
+            lines.append("  No weather alerts.")
+        lines.extend(
+            f"  {'!!' if a.level is Level.WARNING else '! '} {alert_message(a, fmt)}" for a in found
+        )
     lines.append("")
     lines.extend(f"Note: {note}" for note in view.notes)
     if result.origin is Origin.STALE:
@@ -680,6 +747,8 @@ def render_json(result: FetchResult, view: ViewOptions) -> str:
             }
             for d in upcoming_days(report, result.as_of)
         ]
+    if view.alerts:
+        data["alerts"] = [alert_json(a, fmt) for a in alerts_for(result, view)]
     if view.notes:
         data["notes"] = list(view.notes)
     return json.dumps(data, ensure_ascii=True, indent=2)

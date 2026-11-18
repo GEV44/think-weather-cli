@@ -16,6 +16,7 @@ import sys
 import traceback
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TextIO
 
@@ -23,10 +24,15 @@ from rich.console import Console
 
 from weather_cli import __version__
 from weather_cli.cache import FILE_NAME, SQLiteCache
+from weather_cli.comparison import (
+    render_compare_json,
+    render_compare_plain,
+    render_compare_rich,
+)
 from weather_cli.config import ATTRIBUTION, MAX_HOURS, STALE_GRACE, cache_dir
 from weather_cli.errors import AmbiguousLocationError, ExitCode, InputError, WeatherError
 from weather_cli.locations import parse_query
-from weather_cli.models import UnitSystem
+from weather_cli.models import FetchResult, UnitSystem
 from weather_cli.rendering import THEME, ViewOptions, render_json, render_plain, render_rich
 from weather_cli.service import CacheMode, WeatherService
 
@@ -39,6 +45,8 @@ examples:
   weather 90210 --country US --forecast   US ZIP code + 5-day forecast
   weather Yerevan --hours 12              next 12 hours with a chart
   weather Yerevan --output json           machine-readable JSON
+  weather Yerevan --alerts                add rain / wind / heat / cold alerts
+  weather --compare Yerevan Tbilisi       two places side by side
   weather Yerevan --demo --forecast       offline synthetic sample (no network)
   weather                                 interactive mode (in a terminal)
   weather cache stats | clear | path      inspect or empty the local cache
@@ -80,6 +88,18 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         metavar="N",
         help=f"show the next N hours (1-{MAX_HOURS}) as a chart and table",
+    )
+    parser.add_argument(
+        "-a",
+        "--alerts",
+        action="store_true",
+        help="flag rain, strong wind, heat and cold expected in the next 24 hours",
+    )
+    parser.add_argument(
+        "--compare",
+        nargs=2,
+        metavar=("CITY1", "CITY2"),
+        help="show two places side by side instead of a single location",
     )
     parser.add_argument(
         "-o", "--output", choices=["text", "json"], default="text", help="output format"
@@ -230,6 +250,42 @@ def _validate(args: argparse.Namespace) -> tuple[UnitSystem, int | None]:
     return system, args.hours
 
 
+def run_compare(args: argparse.Namespace, out: TextIO) -> int:
+    system, hours = _validate(args)
+    if args.location is not None:
+        raise InputError(
+            "--compare takes its own two places, so a separate location is not allowed.",
+            "Example: weather --compare Yerevan Tbilisi",
+        )
+    if args.demo:
+        raise InputError(
+            "--compare cannot be combined with --demo (the sample only covers Yerevan).",
+            "Drop --demo to compare live weather.",
+        )
+    results: list[FetchResult] = []
+    with ExitStack() as stack:
+        service = build_service(args, stack)
+        for text in args.compare:
+            resolution = service.resolve(parse_query(text, args.country))
+            assert resolution.location is not None
+            results.append(service.fetch(resolution.location))
+    view = ViewOptions(units=system, forecast=False, hours=hours, alerts=args.alerts)
+    try:
+        if args.output == "json":
+            out.write(render_compare_json(results, view) + "\n")
+        elif args.plain:
+            out.write(render_compare_plain(results, view) + "\n")
+        else:
+            console = _make_console(args, out)
+            view = replace(view, ascii_only=not _supports_unicode(console))
+            console.print(render_compare_rich(results, view, console.width))
+    except OSError as exc:
+        if exc.errno in (errno.EPIPE, errno.EINVAL):
+            raise OutputClosedError from exc
+        raise
+    return ExitCode.OK
+
+
 def run_once(args: argparse.Namespace, out: TextIO) -> int:
     system, hours = _validate(args)
     location_text = args.location
@@ -248,6 +304,7 @@ def run_once(args: argparse.Namespace, out: TextIO) -> int:
         forecast=args.forecast,
         hours=hours,
         notes=(resolution.note,) if resolution.note else (),
+        alerts=args.alerts,
     )
     try:
         if args.output == "json":
@@ -257,7 +314,7 @@ def run_once(args: argparse.Namespace, out: TextIO) -> int:
         else:
             console = _make_console(args, out)
             ascii_only = not _supports_unicode(console)
-            view = ViewOptions(view.units, view.forecast, view.hours, view.notes, ascii_only)
+            view = replace(view, ascii_only=ascii_only)
             console.print(render_rich(result, view, console.width))
     except OSError as exc:
         if exc.errno in (errno.EPIPE, errno.EINVAL):
@@ -278,6 +335,7 @@ def run_interactive(
         forecast=args.forecast,
         hours=hours,
         ascii_only=args.plain or not _supports_unicode(console),
+        alerts=args.alerts,
     )
     with ExitStack() as stack:
         service = build_service(args, stack)
@@ -356,6 +414,8 @@ def main(
         with redirect_stdout(out), redirect_stderr(err):
             args = build_parser().parse_args(args_list)
         _configure_logging(args.verbose, err)
+        if args.compare:
+            return run_compare(args, out)
         if args.location is not None or args.demo:
             return run_once(args, out)
         if (not stdin.isatty() or not out.isatty()) and ask is None:

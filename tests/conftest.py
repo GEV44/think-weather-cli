@@ -194,6 +194,13 @@ def forecast_payload(
     }
 
 
+def fresh_forecast(tz: str = "Asia/Yerevan", **kwargs: Any) -> dict[str, Any]:
+    """Like :func:`forecast_payload` but anchored on today, so wall-clock "now" is covered."""
+    zone = ZoneInfo(tz)
+    start = datetime.now(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    return forecast_payload(tz, start=start, **kwargs)
+
+
 # --------------------------------------------------------------------------- HTTP
 
 
@@ -205,7 +212,7 @@ class FakeApi:
         default_factory=lambda: {"results": [YEREVAN]}
     )
     forecast: dict[str, Any] | Callable[[httpx.Request], httpx.Response] = field(
-        default_factory=forecast_payload
+        default_factory=fresh_forecast
     )
     postal: dict[str, Any] | Callable[[httpx.Request], httpx.Response] | None = None
     requests: list[httpx.Request] = field(default_factory=list)
